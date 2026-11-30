@@ -50,9 +50,17 @@ parts:
         ./cmd/amtool
         install -D -m755 bin/alertmanager ${CRAFT_PART_INSTALL}/usr/bin/alertmanager
         install -D -m755 bin/amtool ${CRAFT_PART_INSTALL}/usr/bin/amtool
+      mkdir -p ${CRAFT_PART_INSTALL}/etc/amtool ${CRAFT_PART_INSTALL}/alertmanager
     stage:
       - usr/bin/alertmanager
       - usr/bin/amtool
+      - etc/amtool
+      - alertmanager
+    permissions:
+      # etc/amtool: amtool config pushed by the charm
+      # alertmanager: --storage.path (nflogs and silences), mount point of the charm's storage
+      - {path: etc/amtool, owner: 584792, group: 584792, mode: "750"}
+      - {path: alertmanager, owner: 584792, group: 584792, mode: "750"}
   default-config:
     plugin: dump
     source: .
@@ -60,41 +68,30 @@ parts:
       alertmanager.yml: etc/alertmanager/alertmanager.yml
     stage:
       - etc/alertmanager/alertmanager.yml
+    permissions:
+      - {path: etc/alertmanager, owner: 584792, group: 584792, mode: "750"}
+      - {path: etc/alertmanager/*, owner: 584792, group: 584792}
   # We moved this here because: https://github.com/canonical/rockcraft/issues/343
   ca-certs:
     plugin: nil
     overlay-packages: [ca-certificates]
-  # Make the paths that the charm writes through Pebble, and the default storage path, owned by
-  # the non-root `_daemon_` user. A `user-setup` part is needed because `ca-certs` comes from
-  # `overlay-packages`, which `permissions` rules do not reach.
-  user-setup:
-    plugin: nil
-    after:
-      - alertmanager
-      - default-config
-      - ca-certs
-    override-prime: |
-      craftctl default
+    build-environment:
+      - DAEMON_UID: "584792"
+      - DAEMON_GID: "584792"
+    overlay-script: |
       # Shared non-root identity for snaps and rocks:
       # https://discourse.ubuntu.com/t/unifying-user-identity-across-snaps-and-rocks/36469
-      DAEMON_UID=584792
-      DAEMON_GID=584792
-      # etc/alertmanager: config, web config, templates, certs pushed by the charm
-      # etc/amtool: amtool config pushed by the charm
-      # usr/local/share/ca-certificates, etc/ssl/certs: received CAs and `update-ca-certificates` output
-      # alertmanager: --storage.path (nflogs and silences), mount point of the charm's storage
-      for dir in etc/alertmanager etc/amtool usr/local/share/ca-certificates etc/ssl/certs alertmanager; do
-        mkdir -p "$dir"
-        chown -R "${DAEMON_UID}:${DAEMON_GID}" "$dir"
-        chmod 750 "$dir"
+      # Paths the charm writes through Pebble (received CAs and update-ca-certificates)
+      for dir in etc/ssl/certs usr/local/share/ca-certificates; do
+        mkdir -p "${CRAFT_OVERLAY}/${dir}"
+        chown -R "${DAEMON_UID}:${DAEMON_GID}" "${CRAFT_OVERLAY}/${dir}"
+        chmod 750 "${CRAFT_OVERLAY}/${dir}"
       done
   # The security manifest is required when .deb packages are added to the ROCK
   deb-security-manifest:
-    plugin: nil
-    after:
-      - alertmanager
-      - ca-certs
-    override-prime: |
-      set -x
-      mkdir -p $CRAFT_PRIME/usr/share/rocks/
-      (echo "# os-release" && cat /etc/os-release && echo "# dpkg-query" && dpkg-query --admindir=$CRAFT_PRIME/var/lib/dpkg/ -f '${db:Status-Abbrev},${binary:Package},${Version},${source:Package},${Source:Version}\n' -W) > $CRAFT_PRIME/usr/share/rocks/dpkg.query
+    plugin: make
+    source: https://github.com/canonical/rocks-security-manifest
+    source-type: git
+    source-branch: main
+    after: [alertmanager, ca-certs]
+    override-prime: gen_manifest
